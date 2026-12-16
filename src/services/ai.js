@@ -5,7 +5,8 @@ import { readUsage } from './costTracker.js';
 export const PROVIDERS = {
   deepseek: {
     url: 'https://api.deepseek.com/chat/completions',
-    defaultModel: 'deepseek-v4-flash',
+    // DeepSeek V4.1 Flash: texto e imágenes. Hora punta al doble de precio (ver config.js).
+    defaultModel: 'deepseek-flash',
   },
   kimi: {
     url: 'https://api.moonshot.ai/v1/chat/completions',
@@ -25,6 +26,32 @@ function upstreamMessage(error, providerName) {
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT') return `${providerName} ha tardado demasiado en responder.`;
   if (status) return `${providerName} ha devuelto un error (${status}).`;
   return `No se pudo conectar con ${providerName}.`;
+}
+
+/**
+ * Mensaje de usuario con imágenes en el formato multimodal de chat-completions.
+ * `detail: 'low'` limita el coste de cada imagen.
+ */
+export function withImages(message, images = []) {
+  if (!images.length) return message;
+  return {
+    ...message,
+    content: [
+      { type: 'text', text: message.content },
+      ...images.map((url) => ({ type: 'image_url', image_url: { url, detail: 'low' } })),
+    ],
+  };
+}
+
+function hasImages(messages) {
+  return messages.some((message) => Array.isArray(message.content));
+}
+
+/** Quita las imágenes y deja solo el texto de cada mensaje. */
+function withoutImages(messages) {
+  return messages.map((message) => (Array.isArray(message.content)
+    ? { ...message, content: message.content.filter((part) => part.type === 'text').map((part) => part.text).join('\n') }
+    : message));
 }
 
 /**
@@ -64,7 +91,9 @@ export function createAiClient(config, { onUsage } = {}) {
         status: error?.response?.status,
         code: error?.code,
       });
-      throw new HttpError(502, 'AI_UPSTREAM_ERROR', upstreamMessage(error, providerName));
+      const httpError = new HttpError(502, 'AI_UPSTREAM_ERROR', upstreamMessage(error, providerName));
+      httpError.upstreamStatus = error?.response?.status;
+      throw httpError;
     }
 
     try {
@@ -82,7 +111,16 @@ export function createAiClient(config, { onUsage } = {}) {
 
   /** Pide una respuesta; si llega vacía o cortada, reintenta una vez con más tokens. */
   async function chat(messages, maxTokens = config.maxTokens, meta = {}) {
-    let result = await complete(messages, maxTokens, meta);
+    let result;
+    try {
+      result = await complete(messages, maxTokens, meta);
+    } catch (error) {
+      // Una imagen caducada o un modelo sin visión devuelven 400: se reintenta solo con el texto.
+      if (error?.upstreamStatus !== 400 || !hasImages(messages)) throw error;
+      console.warn('[ai] images.rejected', { provider: providerName, model });
+      messages = withoutImages(messages);
+      result = await complete(messages, maxTokens, meta);
+    }
 
     if (!result.reply.trim() || result.finishReason === 'length') {
       const retryMaxTokens = Math.max(maxTokens * 2, 1000);
@@ -102,6 +140,7 @@ export function createAiClient(config, { onUsage } = {}) {
   return {
     providerName,
     model,
+    supportsImages: Boolean(config.vision),
     chat,
     /** Una pregunta sin historial. */
     ask(prompt, maxTokens, meta) {

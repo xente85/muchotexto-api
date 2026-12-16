@@ -18,7 +18,7 @@ export function createApp({ config, db, ai, chatStore, articles, conversation, f
 
   app.get('/health', (_req, res) => {
     db.prepare('SELECT 1').get();
-    res.json({ status: 'ok', provider: ai.providerName, model: ai.model });
+    res.json({ status: 'ok', provider: ai.providerName, model: ai.model, vision: Boolean(ai.supportsImages) });
   });
 
   // Consumo y coste de la IA. Va antes de X-Install-Id porque se abre desde el navegador.
@@ -52,9 +52,9 @@ export function createApp({ config, db, ai, chatStore, articles, conversation, f
   });
 
   app.post('/prompt', withinBudget, usage.quota('prompt', config.limits.dailyQuota), async (req, res) => {
-    const { prompt, idChat } = req.body || {};
-    const chatHistory = await conversation.reply({ chatId: idChat, installId: req.installId, prompt });
-    res.json({ chatHistory });
+    const { prompt, idChat, images, cacheId } = req.body || {};
+    const chatHistory = await conversation.reply({ chatId: idChat, installId: req.installId, prompt, images, cacheId });
+    res.json({ chatHistory, usage: costs.chatUsage(idChat) });
   });
 
   app.post('/fact-check', withinBudget, usage.quota('factCheck', config.limits.factCheckDailyQuota), (req, res) => {
@@ -83,7 +83,7 @@ export function createApp({ config, db, ai, chatStore, articles, conversation, f
         costs,
       });
       console.log('[fact-check] job.completed', { durationMs: Date.now() - startedAt });
-      return { chatHistory };
+      return { chatHistory, usage: costs.chatUsage(idChat) };
     });
     res.status(202).json({ jobId, status: 'pending' });
   });

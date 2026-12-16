@@ -31,6 +31,6 @@ test('informa del consumo de cada llamada, incluidos los reintentos', async (t) 
   const reply = await ai.ask('hola', 100, { installId: 'i1', kind: 'prompt' });
   assert.equal(reply, 'completo');
   assert.equal(seen.length, 2);
-  assert.deepEqual(seen[0], { installId: 'i1', kind: 'prompt', provider: 'deepseek', model: 'deepseek-v4-flash', tokens: { input: 10, cached: 4, output: 100 } });
+  assert.deepEqual(seen[0], { installId: 'i1', kind: 'prompt', provider: 'deepseek', model: 'deepseek-flash', tokens: { input: 10, cached: 4, output: 100 } });
   assert.equal(seen[1].tokens.output, 150);
 });

@@ -29,7 +29,7 @@ export function testConfig(overrides = {}) {
 export function fakeAi() {
   const calls = [];
   const ai = {
-    providerName: 'fake', model: 'fake-1', calls, onUsage: null,
+    providerName: 'fake', model: 'fake-1', supportsImages: true, calls, onUsage: null,
     async chat(messages, _maxTokens, meta = {}) {
       calls.push(messages);
       ai.onUsage?.({ ...meta, provider: 'fake', model: 'fake-1', tokens: { input: 1000, cached: 0, output: 100 } });

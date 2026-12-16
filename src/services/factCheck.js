@@ -272,7 +272,7 @@ export function validateFinding(reply, sources, locale = 'es') {
  */
 export async function factCheckArticle({ idChat, installId, article, locale, requestId, ai, chatStore, searchApiKey, costs, toolsUrl = DEEPSEEK_TOOLS }) {
     const addChat = (chatId, message) => chatStore.addMessage(chatId, installId, message);
-    const meta = { installId, kind: 'factCheck' };
+    const meta = { installId, chatId: idChat, kind: 'factCheck' };
     // Cada búsqueda o lectura web correcta se cobra por petición.
     const trackTool = (tool) => costs?.record({ ...meta, provider: 'deepseek', model: `web-${tool}`, [tool]: 1 });
     const english = isEnglish(locale);

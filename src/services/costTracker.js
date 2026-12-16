@@ -21,17 +21,29 @@ export function readUsage(usage) {
   return { input, cached: Math.min(cached, input), output: Number(usage?.completion_tokens) || 0 };
 }
 
-export function costOf({ input = 0, cached = 0, output = 0, search = 0, fetch = 0 }, pricing) {
+/** Hora punta del proveedor: de lunes a viernes dentro de `pricing.peakHoursUtc`. */
+export function isPeak(timestamp, pricing) {
+  if (!(pricing.peakMultiplier > 1) || !pricing.peakHoursUtc?.length) return false;
+  const date = new Date(timestamp);
+  const weekday = date.getUTCDay();
+  if (weekday === 0 || weekday === 6) return false;
+  const hour = date.getUTCHours();
+  return pricing.peakHoursUtc.some(([start, end]) => hour >= start && hour < end);
+}
+
+/** Coste en USD. Con `timestamp`, los tokens en hora punta se cobran con `peakMultiplier`. */
+export function costOf({ input = 0, cached = 0, output = 0, search = 0, fetch = 0 }, pricing, timestamp) {
   const perToken = ((input - cached) * pricing.input + cached * pricing.cachedInput + output * pricing.output) / 1e6;
-  return perToken + search * pricing.searchCall + fetch * pricing.fetchCall;
+  const multiplier = timestamp !== undefined && isPeak(timestamp, pricing) ? pricing.peakMultiplier : 1;
+  return perToken * multiplier + search * pricing.searchCall + fetch * pricing.fetchCall;
 }
 
 /** Guarda el consumo de cada llamada a la IA y aplica los límites de gasto. */
 export function createCostTracker(db, { pricing, budget, timeZone, now = Date.now }) {
   const insert = db.prepare(`INSERT INTO ai_usage
-    (created_at, day, install_id, kind, provider, model, input_tokens, cached_tokens, output_tokens,
+    (created_at, day, install_id, chat_id, kind, provider, model, input_tokens, cached_tokens, output_tokens,
      search_calls, fetch_calls, from_cache, cost_usd)
-    VALUES (@createdAt, @day, @installId, @kind, @provider, @model, @input, @cached, @output,
+    VALUES (@createdAt, @day, @installId, @chatId, @kind, @provider, @model, @input, @cached, @output,
      @search, @fetch, @fromCache, @cost)`);
   const spentSince = db.prepare('SELECT COALESCE(SUM(cost_usd), 0) AS total FROM ai_usage WHERE day >= ?');
 
@@ -45,23 +57,25 @@ export function createCostTracker(db, { pricing, budget, timeZone, now = Date.no
   const byModel = db.prepare(`SELECT provider, model, ${sumColumns} FROM ai_usage WHERE day >= ? GROUP BY provider, model ORDER BY cost DESC`);
   const byInstall = db.prepare(`SELECT install_id AS installId, ${sumColumns} FROM ai_usage WHERE day >= ?
     GROUP BY install_id ORDER BY cost DESC LIMIT 10`);
+  const byChat = db.prepare(`SELECT ${sumColumns} FROM ai_usage WHERE chat_id = ?`);
 
   const today = () => dayKey(now(), timeZone);
   const monthStart = () => `${today().slice(0, 7)}-01`;
 
-  function record({ installId, kind, provider, model, tokens = {}, search = 0, fetch = 0, fromCache = false }) {
+  function record({ installId, chatId, kind, provider, model, tokens = {}, search = 0, fetch = 0, fromCache = false }) {
     const usage = { input: tokens.input || 0, cached: tokens.cached || 0, output: tokens.output || 0, search, fetch };
     const t = now();
     insert.run({
       createdAt: t,
       day: dayKey(t, timeZone),
       installId: installId || 'unknown',
+      chatId: typeof chatId === 'string' && chatId ? chatId : null,
       kind: kind || 'prompt',
       provider,
       model,
       ...usage,
       fromCache: fromCache ? 1 : 0,
-      cost: fromCache ? 0 : costOf(usage, pricing),
+      cost: fromCache ? 0 : costOf(usage, pricing, t),
     });
   }
 
@@ -69,9 +83,25 @@ export function createCostTracker(db, { pricing, budget, timeZone, now = Date.no
     return { today: spentSince.get(today()).total, month: spentSince.get(monthStart()).total };
   }
 
+  /** Tokens y coste acumulados de una conversación (lo que muestra la extensión). */
+  function chatUsage(chatId) {
+    const row = byChat.get(chatId);
+    return {
+      calls: row.calls,
+      cacheHits: row.cacheHits || 0,
+      input: row.input,
+      cached: row.cached,
+      output: row.output,
+      search: row.search,
+      fetch: row.fetch,
+      costUsd: row.cost,
+    };
+  }
+
   return {
     record,
     spent,
+    chatUsage,
 
     /** Lanza 429 si se ha superado el límite de gasto diario o mensual. */
     assertWithinBudget() {

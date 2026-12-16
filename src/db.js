@@ -54,6 +54,13 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 `;
 
+/** Cambios sobre bases de datos ya creadas. */
+function migrate(db) {
+  const usageColumns = db.prepare('PRAGMA table_info(ai_usage)').all().map((column) => column.name);
+  if (!usageColumns.includes('chat_id')) db.exec('ALTER TABLE ai_usage ADD COLUMN chat_id TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_ai_usage_chat ON ai_usage(chat_id)');
+}
+
 export function openDatabase(path) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
@@ -61,5 +68,6 @@ export function openDatabase(path) {
   db.pragma('synchronous = NORMAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  migrate(db);
   return db;
 }

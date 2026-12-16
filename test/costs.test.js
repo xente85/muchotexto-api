@@ -77,3 +77,33 @@ test('/admin exige ADMIN_TOKEN cuando está configurado', async (t) => {
   assert.equal((await srv.request('/admin?token=secreto', { installId: null })).status, 200);
   assert.equal((await srv.request('/admin/usage.json', { installId: null, headers: { Authorization: 'Bearer secreto' } })).status, 200);
 });
+
+test('hora punta: los tokens cuestan el doble de lunes a viernes en las horas configuradas', async () => {
+  const { isPeak } = await import('../src/services/costTracker.js');
+  const peakPricing = { ...pricing, peakMultiplier: 2, peakHoursUtc: [[1, 4], [6, 10]] };
+  const mondayPeak = Date.UTC(2026, 11, 14, 7, 30); // lunes 07:30 UTC
+  const mondayOff = Date.UTC(2026, 11, 14, 12, 0);
+  const saturdayPeakHour = Date.UTC(2026, 11, 19, 7, 30);
+  assert.equal(isPeak(mondayPeak, peakPricing), true);
+  assert.equal(isPeak(mondayOff, peakPricing), false);
+  assert.equal(isPeak(saturdayPeakHour, peakPricing), false);
+  const usage = { input: 1e6, output: 1e6, search: 1 };
+  assert.equal(costOf(usage, peakPricing, mondayPeak).toFixed(6), ((0.14 + 0.28) * 2 + 0.00075).toFixed(6));
+  assert.equal(costOf(usage, peakPricing, mondayOff).toFixed(6), (0.14 + 0.28 + 0.00075).toFixed(6));
+  assert.equal(costOf(usage, peakPricing).toFixed(6), (0.14 + 0.28 + 0.00075).toFixed(6));
+});
+
+test('/prompt devuelve el consumo acumulado de la conversación', async (t) => {
+  const srv = await startTestServer();
+  t.after(srv.close);
+  const first = await (await srv.request('/prompt', { method: 'POST', body: { idChat: 'c1', prompt: 'hola' } })).json();
+  assert.equal(first.usage.calls, 1);
+  assert.equal(first.usage.input, 1000);
+  const second = await (await srv.request('/prompt', { method: 'POST', body: { idChat: 'c1', prompt: 'y más' } })).json();
+  assert.equal(second.usage.calls, 2);
+  assert.equal(second.usage.output, 200);
+  assert.ok(Math.abs(second.usage.costUsd - 2 * (1000 * 0.14 + 100 * 0.28) / 1e6) < 1e-12);
+  // Otra conversación no suma.
+  const other = await (await srv.request('/prompt', { method: 'POST', body: { idChat: 'c2', prompt: 'otra' } })).json();
+  assert.equal(other.usage.calls, 1);
+});
